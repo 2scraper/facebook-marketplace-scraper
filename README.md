@@ -44,62 +44,7 @@ Companion repos: [facebook-ads-scraper](https://github.com/2scraper/facebook-ads
 (Meta's Ad Library) and [facebook-pages-scraper](https://github.com/2scraper/facebook-pages-scraper)
 (public Pages).
 
-## Quick start
-
-```bash
-git clone https://github.com/2scraper/facebook-marketplace-scraper.git
-cd facebook-marketplace-scraper
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-playwright.txt
-playwright install chromium
-
-python3 playwright_scraper.py --query bike --location nyc
-```
-
-Results land in `facebook_marketplace.json`, with
-`facebook_marketplace.json.meta.json` beside it. No `.env` is needed for
-this on a home (residential) connection. On a cloud server or CI runner
-the same command exits 3 at Facebook's login page; set `FACEBOOK_PROXY`
-to a residential proxy there.
-
-**When you need more than that:** for many searches, a specific exit
-country, or no browser on your machine, put a 2Captcha residential proxy
-or key in `.env` (`cp .env.example .env`, `FACEBOOK_PROXY=...`,
-`TWOCAPTCHA_KEY=...`). `python3 env_config.py` shows what was picked up,
-without printing secrets.
-
-## Examples
-
-```bash
-# a keyword search in a location (the slug from facebook.com/marketplace/<location>/)
-python3 playwright_scraper.py --query bike --location nyc
-
-# with the site's own filters: a price range, newest first, listed in the last 7 days, as CSV
-python3 playwright_scraper.py --query sofa --location london --min-price 50 --max-price 300 \
-    --sort creation_time_descend --days-since-listed 7 --format csv
-
-# browse a category instead of searching
-python3 playwright_scraper.py --category vehicles --location la
-
-# each listing's own page too: description, condition, category, photos, currency
-python3 playwright_scraper.py --query "standing desk" --location chicago --details
-
-# searches or listings copied from your browser, one per line (# comments allowed)
-python3 playwright_scraper.py --urls-file searches.txt
-python3 playwright_scraper.py --url "https://www.facebook.com/marketplace/item/1800446554437755/"
-
-# the same with Puppeteer, or Selenium
-python3 puppeteer_scraper.py --query bike --location nyc
-python3 selenium_scraper.py --query bike --location nyc
-
-# without a browser: 2Captcha's Scraper API (needs TWOCAPTCHA_KEY)
-python3 playwright_scraper.py --scraper-api --query bike --location nyc
-
-# what changed since last time: price drops, listings sold
-python3 diff_runs.py monday.json tuesday.json
-```
-
-## Sample output
+## Example output
 
 One row of `sample_output.json`, cut from a live run with `--details` on
 2026-10-06 (media URLs shortened here):
@@ -142,6 +87,113 @@ One row of `sample_output.json`, cut from a live run with `--details` on
 }
 ```
 
+Full sample: [sample_output.json](sample_output.json) · 3 rows, 33 columns, collected 2026-10-06 (a New York search with `--details`, from a residential IP).
+
+## Requirements and access
+
+| | |
+|---|---|
+| Runtime | Python 3.9 or newer (the offline suite runs on 3.9 and 3.12 in CI); Playwright with its Chromium (primary); pyppeteer or Selenium as alternatives — one engine per virtualenv |
+| Coverage | Marketplace search and category pages in any Marketplace location, read logged out: title, price, location, when listed, photo, sold / pending, delivery options and, on vehicles, the mileage; with `--details`, each listing's description, condition, category, photos and currency. Nothing about sellers. See [Coverage and limitations](#coverage-and-limitations) |
+| Required for the documented scenario | **From a home (residential) connection: nothing.** No account, no cookies, no key, no proxy, no `.env` |
+| From a home connection | Served: more than 30 search and listing pages from one residential IP on 2026-10-05 and 2026-10-06, no page load refused — 150 listings of one Chicago search in 35 seconds |
+| From a server (datacentre address) | **Refused.** The same search page sends a datacentre address to Facebook's login page: a GitHub runner on 2026-10-15, a Hetzner server on 2026-11-05 and 2026-12-02 (exit 3). There, set `FACEBOOK_PROXY` to a residential proxy |
+| Optional: a residential proxy | `FACEBOOK_PROXY`, or a rotating pool with `--proxy-file`: required from a server; elsewhere, more searches or a specific exit country. A proxied run stops at `--proxy-budget-mb` (10 MB by default) |
+| Optional: 2Captcha Scraper API | `--scraper-api` with `TWOCAPTCHA_KEY`: no browser. On the Scraper API's own pool Marketplace answered with its login page (2026-10-06), so set `FACEBOOK_CDP_ENDPOINT` for this mode |
+| Optional: 2Captcha Scraping Browser API | `FACEBOOK_CDP_ENDPOINT`: a remote browser instead of a local one (Playwright and pyppeteer); a profile tried got 14 listings per page instead of 24 |
+| Optional: fingerprint | `--fingerprint` applies a 2Captcha Fingerprint API user agent, for local browsers only |
+| Captcha solving | Not needed: no page in the live runs of 2026-10-06 carried a captcha widget, iframe or challenge, and there is no local solver |
+| Measured | 2026-10-05 and 2026-10-06 from a residential IP; datacentre refusals 2026-10-15, 2026-11-05 and 2026-12-02 (commit `2479e37`); the canary through a residential proxy, green on 2026-12-02. See [Verification](#verification) |
+
+## Quick start
+
+```bash
+git clone https://github.com/2scraper/facebook-marketplace-scraper.git
+cd facebook-marketplace-scraper
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-playwright.txt
+playwright install chromium
+
+python3 playwright_scraper.py --query bike --location nyc --max-results 20
+```
+
+Results land in `facebook_marketplace.json`, with
+`facebook_marketplace.json.meta.json` beside it. No `.env` is needed for
+this on a home (residential) connection. On a cloud server or CI runner
+the same command exits 3 at Facebook's login page; set `FACEBOOK_PROXY`
+to a residential proxy there.
+
+The sidecar records `status`, `stop_reason`, per input address what
+happened and how many rows it gave, and whether `--max-results` capped the
+run; `--format csv` writes CSV instead of JSON.
+
+If the run does not end with exit 0:
+
+* **exit 3, blocked** — Facebook's login page, or a page that is not
+  facebook.com's under 401/403/429. From a server that is the address:
+  set `FACEBOOK_PROXY`. From a home connection, slow down
+  (`--delay-between-pages`) or rotate exits (`--proxy-file`).
+* **exit 4, no rows** — the search found no listings ("No listings
+  found"), or the listing is gone. A price sort combined with
+  `--days-since-listed` comes back empty; the tool warns before running
+  one.
+* **exit 5 or 6, not obtained or partial** — 5: nothing could be read (the
+  proxy refused the pre-check with 407 or 402, the proxy budget ran out, or
+  a fetch, parse or Scraper API failure); 6: rows were written but the run
+  did not finish cleanly — `rate_limited` after about 600 listings of one
+  search is the common one. See
+  [Run results and exit codes](#run-results-and-exit-codes).
+
+**When you need more than that:** for many searches, a specific exit
+country, or no browser on your machine, put a 2Captcha residential proxy
+or key in `.env` (`cp .env.example .env`, `FACEBOOK_PROXY=...`,
+`TWOCAPTCHA_KEY=...`). `python3 env_config.py` shows what was picked up,
+without printing secrets.
+
+Setup, `.env` and exit codes for the whole family:
+[How to run the 2scraper scrapers](https://2captcha.com/h/how-to-run-2scraper-open-source-scrapers).
+
+## Coverage and limitations
+
+- **About 600 listings per search from one exit**, then Facebook's rate
+  limit (measured 2026-10-06). Split a search (price ranges, a category)
+  or rotate exits (`--proxy-file`) for more. A browser on the Scraping
+  Browser profile tried got 14 per page instead of 24.
+- **A price sort with `--days-since-listed` comes back empty.** Measured
+  2026-10-06 in New York and London: `price_ascend` or `price_descend`
+  together with `daysSinceListed` answered "No listings found", while each
+  alone, and `creation_time_descend` or `distance_ascend` with the days
+  filter, returned listings. The tool warns before running such a search.
+- **No seller information**, by design (see [Sellers](#sellers)).
+- **"$" has no currency code** without `--details`.
+- **Locations are slugs.** Use the one in the address bar when you open
+  Marketplace for a city (`nyc`, `la`, `chicago`, `london`, `berlin` were tested); a
+  numeric location id works too.
+- **A datacentre address is refused**; see
+  [Volume and blocks](#volume-and-blocks).
+
+## Examples
+
+- [Facebook Marketplace scraper on 2scraper.com](https://2scraper.com/scrapers/facebook-marketplace-scraper/) — what it collects, requirements and related scrapers on one page.
+- [How to run the 2scraper scrapers: setup, proxies, exit codes and access modes](https://2captcha.com/h/how-to-run-2scraper-open-source-scrapers) — installation, `.env`, `.meta.json` for the whole family.
+<!-- guide link when published -->
+
+Commands for filters, categories, `--details`, a file of URLs, the other
+engines, the Scraper API and comparing two runs are under [Usage](#usage).
+
+## Verification
+
+| Date, commit | Check | Conditions | Result |
+|---|---|---|---|
+| 2026-12-02, `2479e37` | Quick start install | a fresh virtualenv, Python 3.13, `requirements-playwright.txt` (Playwright 1.65.3) | installs; every flag in the Quick start command is in `--help` |
+| 2026-12-02, `2479e37` | Quick start from a home connection | — | not re-run in this pass: this server is a datacentre address, and from one the documented scenario needs a paid residential proxy |
+| 2026-12-02, `2479e37` | The Quick start command with no proxy | a Hetzner datacentre address, no `.env` | sent to Facebook's login page: **exit 3**, nothing written — the documented refusal, not an empty search |
+| 2026-12-02, `2479e37` | Offline suite | `smoke_test.py`, `.github/ci_checks.py` and the `tests/` scenarios, core requirements only | passed |
+| 2026-10-05 and 2026-10-06 | All three engines and the Scraper API mode, live | one residential IP, direct and through a residential proxy | 150 listings of one Chicago search in 35 seconds; 10 listings with `--details` in 102 seconds, every one complete; 25 pages in a row before "Rate limit exceeded"; no captcha |
+| 2026-10-15 to 2026-12-02 | [Canary](https://github.com/2scraper/facebook-marketplace-scraper/actions/workflows/canary.yml), weekly | a GitHub runner through the `FACEBOOK_PROXY` secret: a search and a `--details` run | green on 2026-10-15; red on every scheduled run from 2026-10-19 to 2026-11-30, the last three at the proxy (exit 5), so they tested nothing about the site; green again on 2026-12-02, run by hand once the secret was renewed: 100 search rows and 3 detail rows |
+
+## Output columns
+
 What the columns mean:
 
 | Column | |
@@ -159,6 +211,37 @@ What the columns mean:
 | `brand` | not shown by Marketplace, always empty |
 
 Media URLs are signed CDN links and stop working after some days.
+
+## Usage
+
+```bash
+# a keyword search in a location (the slug from facebook.com/marketplace/<location>/)
+python3 playwright_scraper.py --query bike --location nyc
+
+# with the site's own filters: a price range, newest first, listed in the last 7 days, as CSV
+python3 playwright_scraper.py --query sofa --location london --min-price 50 --max-price 300 \
+    --sort creation_time_descend --days-since-listed 7 --format csv
+
+# browse a category instead of searching
+python3 playwright_scraper.py --category vehicles --location la
+
+# each listing's own page too: description, condition, category, photos, currency
+python3 playwright_scraper.py --query "standing desk" --location chicago --details
+
+# searches or listings copied from your browser, one per line (# comments allowed)
+python3 playwright_scraper.py --urls-file searches.txt
+python3 playwright_scraper.py --url "https://www.facebook.com/marketplace/item/1800446554437755/"
+
+# the same with Puppeteer, or Selenium
+python3 puppeteer_scraper.py --query bike --location nyc
+python3 selenium_scraper.py --query bike --location nyc
+
+# without a browser: 2Captcha's Scraper API (needs TWOCAPTCHA_KEY)
+python3 playwright_scraper.py --scraper-api --query bike --location nyc
+
+# what changed since last time: price drops, listings sold
+python3 diff_runs.py monday.json tuesday.json
+```
 
 ## How a search is read
 
@@ -438,23 +521,6 @@ results, exit codes and when money is spent. Docker:
 `docker build -t facebook-marketplace-scraper .` gives an image with
 Playwright and Chromium.
 
-## Known limitations
-
-- **About 600 listings per search from one exit**, then Facebook's rate
-  limit (measured 2026-10-06). Split a search (price ranges, a category)
-  or rotate exits (`--proxy-file`) for more. A browser on the Scraping
-  Browser profile tried got 14 per page instead of 24.
-- **A price sort with `--days-since-listed` comes back empty.** Measured
-  2026-10-06 in New York and London: `price_ascend` or `price_descend`
-  together with `daysSinceListed` answered "No listings found", while each
-  alone, and `creation_time_descend` or `distance_ascend` with the days
-  filter, returned listings. The tool warns before running such a search.
-- **No seller information**, by design (see above).
-- **"$" has no currency code** without `--details`.
-- **Locations are slugs.** Use the one in the address bar when you open
-  Marketplace for a city (`nyc`, `la`, `chicago`, `london`, `berlin` were tested); a
-  numeric location id works too.
-
 ## Is this allowed?
 
 Facebook's `robots.txt` disallows crawlers, and Meta's terms forbid
@@ -477,9 +543,75 @@ installs the built wheel outside the checkout, builds the Docker image
 and launches Chromium in it, and runs each engine in its own virtualenv.
 `TESTING.md` describes live testing; `CHANGELOG.md` has the history.
 
-## Guides
+## FAQ
 
-- [How to run the 2scraper scrapers: setup, proxies, exit codes and access modes](https://2captcha.com/h/how-to-run-2scraper-open-source-scrapers) — installation, `.env`, `.meta.json` for the whole family.
+### Does Facebook have a public API?
+
+This repository does not use one. It reads what Marketplace shows any
+logged-out visitor: the listings a search page embeds, then the page's own
+pagination request for the rest, and with `--details` each listing's own
+page.
+
+### Is there a Facebook Marketplace scraper API?
+
+No hosted API: this is a command-line tool you run yourself, and one command
+writes the rows to JSON or CSV with a `.meta.json` file beside them that
+records whether the run completed. To run it on a schedule, put the
+[Quick start](#quick-start) command in cron or a CI job.
+
+### Do I need a key or a proxy?
+
+Not from a home connection: one residential IP read more than 30 search and
+listing pages on 2026-10-05 and 2026-10-06 with no key and no proxy. From a
+server you need a residential proxy in `FACEBOOK_PROXY`: a datacentre
+address is sent to the login page (a GitHub runner on 2026-10-15, a Hetzner
+server on 2026-11-05 and 2026-12-02). A key is needed only for
+`--scraper-api`.
+
+### Is it legal to scrape facebook.com?
+
+This is not legal advice. Scraping public pages is permitted in many
+jurisdictions, but Facebook's `robots.txt` disallows crawlers, Meta's terms
+forbid automated collection without its permission, and copyright and
+data-protection law differ between countries. The tool reads only what
+Marketplace shows a logged-out visitor, does not log in, and never writes a
+seller field. Keep the request rate low and do not collect personal data
+without a lawful basis.
+
+### Why does Facebook block headless browsers or datacenter IPs?
+
+Facebook does not say why; this is what was measured. The same search page
+read normally from a residential IP and sent every datacentre address tried
+to the login page, so the address type decides, not the browser. From one
+address, pagination stops at about 25 next-page requests (~600 listings)
+with "Rate limit exceeded". A login page is reported as blocked (exit 3),
+never as an empty search.
+
+### How do I run the Facebook Marketplace scraper on a server?
+
+Put a residential proxy in `FACEBOOK_PROXY` in `.env` and run the
+[Quick start](#quick-start) command; headless is the default, so no display
+is needed. The weekly canary runs that way on a GitHub runner, with
+`--proxy-budget-mb 25` because a `--details` run used 11.4 MB. Branch on the
+exit code and on `status` in the `.meta.json`.
+
+### What fields does the scraper return?
+
+33 columns per listing, in the same order in JSON and CSV: `listing_id`,
+`title`, `price`, `price_text`, `original_price`, `currency`, `city`,
+`state`, `location_text`, `listed_at`, `is_sold`, `is_pending`, `status`,
+`subtitle` (a vehicle's mileage) and `delivery_types_json`; with
+`--details` also `description`, `category_name`, `condition`,
+`attributes_json`, `photo_urls_json` and `shipping_offered`. See
+[Output columns](#output-columns).
+
+### How often does it break when facebook.com changes?
+
+A weekly canary runs a search and a `--details` run through a residential
+proxy from a GitHub runner. It was green on 2026-10-15, red from 2026-10-19
+to 2026-11-30 because the stored proxy credential failed (those runs tested
+nothing about the site), and green again on 2026-12-02 with 100 search rows
+and 3 detail rows. Fixes are recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ## Related scrapers
 
